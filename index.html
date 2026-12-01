@@ -9,7 +9,71 @@
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script>
+/* Firebase no lugar do serviço de nuvem anterior */
+window.ERP_CLOUD_CONFIG={url:'firebase',anonKey:'firebase'};
+(function(){
+const CONFIG={apiKey:'AIzaSyB3O3ERa3ghf6Y__QwEsJKge_af_E2GCdQ',authDomain:'cicuitogeradores.firebaseapp.com',projectId:'cicuitogeradores',storageBucket:'cicuitogeradores.firebasestorage.app',messagingSenderId:'392714929581',appId:'1:392714929581:web:7c1e3062dadeec98e08d24'};
+if(!window.firebase||!firebase.auth||!firebase.firestore)return;
+firebase.initializeApp(CONFIG);
+const auth=firebase.auth(),fs=firebase.firestore();
+const PARTE_ARQ=700000,PARTE_BASE=200000,cache=new Map(),enviados=new Set();let refsDocs=new Map(),fila=Promise.resolve();
+const msg=e=>{const c=String(e&&e.code||'');if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return 'E-mail ou senha incorretos.';if(/too-many-requests/.test(c))return 'Muitas tentativas. Aguarde e tente novamente.';if(/permission-denied/.test(c))return 'Este usuário não tem permissão para acessar os dados.';if(/resource-exhausted/.test(c))return 'O limite gratuito do Firebase foi atingido. Tente mais tarde.';return (e&&e.message)||'Falha na conexão.';};
+const tenta=async f=>{try{return {data:await f(),error:null};}catch(e){return {data:{},error:{message:msg(e),code:e&&e.code}};}};
+const usuario=u=>u?{email:u.email}:null;
+const pronto=new Promise(ok=>{const sair=auth.onAuthStateChanged(u=>{ok(u);setTimeout(()=>sair&&sair(),0);});});
+const pega=async(col,id)=>{const s=await fs.collection(col).doc(id).get({source:'server'});return s.exists?s.data():null;};
+const fatias=(t,n)=>{const r=[];for(let i=0;i<t.length;i+=n)r.push(t.slice(i,i+n));return r;};
+async function chave(t){const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));return Array.from(new Uint8Array(h),b=>b.toString(16).padStart(2,'0')).join('');}
+async function guardaArquivo(conteudo){const id=await chave(conteudo);cache.set(id,conteudo);if(enviados.has(id))return id;if(!(await pega('arquivos',id))){const p=fatias(conteudo,PARTE_ARQ);for(let i=0;i<p.length;i++)await fs.collection('arquivos').doc(id+'_'+i).set({d:p[i]});await fs.collection('arquivos').doc(id).set({n:p.length});}enviados.add(id);return id;}
+async function leArquivo(id){if(cache.has(id))return cache.get(id);const m=await pega('arquivos',id);if(!m)throw new Error('Um anexo não foi encontrado na nuvem.');let t='';for(let i=0;i<m.n;i++){const p=await pega('arquivos',id+'_'+i);if(!p)throw new Error('Um anexo está incompleto na nuvem.');t+=p.d;}if(await chave(t)!==id)throw new Error('Um anexo chegou incompleto.');cache.set(id,t);enviados.add(id);return t;}
+async function troca(v,f){if(Array.isArray(v)){const r=[];for(const x of v)r.push(await troca(x,f));return r;}const t=await f(v);if(t!==undefined)return t;if(v&&typeof v==='object'){const r={};for(const k of Object.keys(v))r[k]=await troca(v[k],f);return r;}return v;}
+async function salvar(payload,quando){
+  const copia=JSON.parse(JSON.stringify(payload));
+  for(const d of (copia.documentos_clientes||[])){
+    if(d.idb){let b=null;try{b=await arqGet(d.id);}catch(e){}if(b)d.dataUrl=await arqLerDataUrl(b);delete d.idb;}
+    if(!d.dataUrl||String(d.dataUrl).startsWith('blob:')){const ref=refsDocs.get(d.id);if(ref)d.dataUrl={__arq:ref};else if(d.nome&&d.tamanho)throw new Error('O conteúdo de um anexo não está disponível. Nada foi enviado.');}
+  }
+  const leve=await troca(copia,async v=>typeof v==='string'&&v.length>2000&&v.startsWith('data:')?{__arq:await guardaArquivo(v)}:undefined);
+  const partes=fatias(JSON.stringify(leve),PARTE_BASE),lote=fs.batch();
+  partes.forEach((d,i)=>lote.set(fs.collection('erp').doc('parte_'+i),{d,versao:quando}));
+  lote.set(fs.collection('erp').doc('main'),{updated_at:quando,partes:partes.length});
+  await lote.commit();
+  refsDocs=new Map((leve.documentos_clientes||[]).filter(d=>d.dataUrl&&d.dataUrl.__arq).map(d=>[d.id,d.dataUrl.__arq]));
+}
+async function ler(){
+  for(let tentativa=0;tentativa<3;tentativa++){
+    const m=await pega('erp','main');if(!m)return null;
+    const p=await Promise.all(Array.from({length:m.partes},(_,i)=>pega('erp','parte_'+i)));
+    if(p.some(x=>!x||x.versao!==m.updated_at))continue;
+    const leve=JSON.parse(p.map(x=>x.d).join(''));
+    const refs=new Map((leve.documentos_clientes||[]).filter(d=>d.dataUrl&&d.dataUrl.__arq).map(d=>[d.id,d.dataUrl.__arq]));
+    const payload=await troca(leve,async v=>v&&typeof v==='object'&&typeof v.__arq==='string'?leArquivo(v.__arq):undefined);
+    refsDocs=refs;return {payload,updated_at:m.updated_at};
+  }
+  throw new Error('Os dados estão sendo atualizados. Tente novamente.');
+}
+const gravar=r=>{const quando=r.updated_at||new Date().toISOString(),p=fila.then(()=>salvar(r.payload,quando));fila=p.catch(()=>{});return tenta(()=>p);};
+const cliente={
+  auth:{
+    getSession:async()=>{await pronto;const u=auth.currentUser;return {data:{session:u?{user:usuario(u)}:null},error:null};},
+    signInWithPassword:({email,password})=>tenta(async()=>{const c=await auth.signInWithEmailAndPassword(email,password);return {user:usuario(c.user)};}),
+    signOut:()=>tenta(async()=>{await auth.signOut();return {};}),
+    resetPasswordForEmail:email=>tenta(async()=>{auth.languageCode='pt-BR';await auth.sendPasswordResetEmail(email);return {};}),
+    updateUser:({password})=>tenta(async()=>{await auth.currentUser.updatePassword(password);return {};}),
+    onAuthStateChange(){}
+  },
+  from:()=>({
+    select:colunas=>({eq:()=>({maybeSingle:()=>tenta(async()=>{if(colunas==='updated_at'){const m=await pega('erp','main');return m?{updated_at:m.updated_at}:null;}return ler();})})}),
+    insert:gravar,upsert:gravar
+  })
+};
+window.supabase={createClient:()=>cliente};
+})();
+</script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -1158,12 +1222,12 @@ const ACESSO_LOCAL={email:'atendimento@circuitogeradores.com.br'};
 
 /* ===== Esqueci minha senha / e-mail de recuperação ===== */
 /* ENVIO DO CODIGO: preencha com os dados do EmailJS para valer em qualquer navegador */
-const EMAILJS_PADRAO={ejsService:'service_zzgll9b',ejsTemplate:'template_frb1ug4',ejsKey:'4dbels9VtXWVPvNht'};
+const EMAILJS_PADRAO={ejsService:'',ejsTemplate:'',ejsKey:''};
 const RECUP_DESTINO_PADRAO='atendimento@circuitogeradores.com.br';
 const RECUP_KEY='cg-recuperacao', RECUP_OV='cg-admin-senha', RECUP_SISTEMA='Circuito Geradores';
 function recupCfg(){let c={};try{c=JSON.parse(localStorage.getItem(RECUP_KEY)||'{}')||{};}catch(e){}for(const k in EMAILJS_PADRAO)if(EMAILJS_PADRAO[k])c[k]=EMAILJS_PADRAO[k];c.emailDestino=RECUP_DESTINO_PADRAO;return c;}
 function recupSalvarCfg(c){try{localStorage.setItem(RECUP_KEY,JSON.stringify(c));}catch(e){}}
-function adminSenhaOk(email,senha){let ov=null;try{ov=JSON.parse(localStorage.getItem(RECUP_OV)||'null');}catch(e){}return !!(ov&&ov.hash&&hashGenerico(email,senha,ov.salt,ov.rodadas)===ov.hash);}
+function adminSenhaOk(){return false;}
 let recupEstado=null,recupTentativas=0,recupUltimoEnvio=0;
 function recupMsg(t,ok){const el=document.getElementById('recup-msg');if(!el)return;el.textContent=t||'';el.className='text-sm rounded-lg p-3 mt-4 '+(ok?'bg-emerald-50 text-emerald-800':'bg-rose-50 text-rose-700')+(t?'':' hidden');}
 function recupAbrir(){document.getElementById('cloud-login-form').classList.add('hidden');document.getElementById('cloud-recup').classList.remove('hidden');document.getElementById('recup-p1').classList.remove('hidden');document.getElementById('recup-p2').classList.add('hidden');recupMsg('');const e=document.getElementById('cloud-email').value.trim();if(e)document.getElementById('recup-email').value=e;}
@@ -1172,6 +1236,7 @@ function recupMostrarP2(){document.getElementById('recup-p1').classList.add('hid
 function recupEmailDe(email){email=String(email||'').trim().toLowerCase();if(email===ACESSO_LOCAL.email)return {tipo:'admin',destino:(recupCfg().emailDestino||RECUP_DESTINO_PADRAO).trim()};const u=(db.usuarios_acesso||[]).find(x=>String(x.email||'').toLowerCase()===email&&x.ativo!==false);return u?{tipo:'usuario',destino:email,u}:null;}
 async function recupEnviarEmail(destino,codigo,referencia=''){const c=recupCfg();if(!c.ejsService||!c.ejsTemplate||!c.ejsKey)throw new Error('semconfig');const r=await fetch('https://api.emailjs.com/api/v1.0/email/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({service_id:c.ejsService,template_id:c.ejsTemplate,user_id:c.ejsKey,template_params:{to_email:RECUP_DESTINO_PADRAO,email:RECUP_DESTINO_PADRAO,codigo:codigo,referencia:referencia,sistema:RECUP_SISTEMA}})});if(!r.ok)throw new Error(r.status+' - '+(await r.text().catch(()=>'')).slice(0,200));}
 async function recupEnviar(){
+  if(!(typeof erpCloudClient!=='undefined'&&erpCloudClient))return recupMsg('Sem conexão com o serviço de acesso. Atualize a página.');
   const email=document.getElementById('recup-email').value.trim().toLowerCase();
   if(!email||!email.includes('@'))return recupMsg('Informe o e-mail de acesso.');
   if(Date.now()-recupUltimoEnvio<30000)return recupMsg('Aguarde 30 segundos para pedir outro código.');
@@ -1187,6 +1252,7 @@ async function recupEnviar(){
   recupEstado={email,exp:Date.now()+15*60000,hash:sha256Hex('rc|'+email+'|'+codigo)};recupTentativas=0;recupMostrarP2();recupMsg(generico,true);
 }
 function recupConfirmar(){
+  return recupMsg('Use o link enviado ao seu e-mail.');
   const email=(document.getElementById('recup-email').value||'').trim().toLowerCase(),cod=document.getElementById('recup-codigo').value.trim(),n1=document.getElementById('recup-nova').value,n2=document.getElementById('recup-nova2').value;
   if(!email)return recupMsg('Volte e informe o e-mail de acesso.');
   if(n1.length<8)return recupMsg('A nova senha precisa ter pelo menos 8 caracteres.');
@@ -1234,18 +1300,7 @@ if(el('ms-codigo').value.trim()!==trocaPendente.codigo){if(++trocaPendente.tenta
 const salt='s'+Date.now().toString(36)+Math.random().toString(36).slice(2,10),hash=hashGenerico(email,trocaPendente.nova,salt,5000);try{if(principal)localStorage.setItem(RECUP_OV,JSON.stringify({salt,rodadas:5000,hash}));else{const u=usuario();if(!u)return erro('Usuário não encontrado.');u.salt=salt;u.rodadas=5000;u.senhaHash=hash;persist();renderAcessos();}}catch(e){return erro('Não foi possível salvar a senha neste navegador.');}trocaPendente=null;fecharTrocaSenha();showToast('Senha alterada com sucesso.');}
 let acessoFalhas=0,acessoBloqueadoAte=0;
 function abrirSistemaLocal(email){exibirSistemaNuvem(email||ACESSO_LOCAL.email);if(!acessoAtual.ok)return;renderAllModules();nav('dashboard');}
-function primeiroAcesso(email,senha){let tem=false;try{tem=!!localStorage.getItem(RECUP_OV);}catch(e){}if(tem||email.toLowerCase()!==ACESSO_LOCAL.email)return false;if(senha.length<8){mensagemLoginNuvem('Primeiro acesso neste navegador: digite uma senha nova com pelo menos 8 caracteres.');return true;}const repetida=prompt('Primeiro acesso neste navegador. Digite a nova senha outra vez para confirmar:');if(repetida!==senha){mensagemLoginNuvem('As senhas não conferem. Nada foi salvo.');return true;}const salt='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);try{localStorage.setItem(RECUP_OV,JSON.stringify({salt,rodadas:5000,hash:hashGenerico(email,senha,salt,5000)}));}catch(e){mensagemLoginNuvem('Não foi possível salvar a senha neste navegador.');return true;}return false;}
-function entrarLocal(){
-  const agora=Date.now();
-  if(agora<acessoBloqueadoAte)return mensagemLoginNuvem(`Muitas tentativas. Aguarde ${Math.ceil((acessoBloqueadoAte-agora)/1000)} segundos.`);
-  const email=document.getElementById('cloud-email').value.trim(),senha=document.getElementById('cloud-password').value;
-  if(primeiroAcesso(email,senha))return;
-  if(email.toLowerCase()===ACESSO_LOCAL.email&&adminSenhaOk(email,senha)){acessoFalhas=0;try{sessionStorage.setItem('cg-acesso-local','1');}catch(e){}abrirSistemaLocal();return;}
-  const usr=(db.usuarios_acesso||[]).find(u=>String(u.email||'').toLowerCase()===email.toLowerCase()&&u.ativo!==false&&u.senhaHash);
-  if(usr&&hashGenerico(email,senha,usr.salt,usr.rodadas)===usr.senhaHash){acessoFalhas=0;try{sessionStorage.setItem('cg-acesso-local',email.toLowerCase());}catch(e){}abrirSistemaLocal(email.toLowerCase());return;}
-  acessoFalhas++;if(acessoFalhas>=5){acessoBloqueadoAte=Date.now()+30000;acessoFalhas=0;}
-  mensagemLoginNuvem('E-mail ou senha incorretos.');
-}
+function entrarLocal(){mensagemLoginNuvem('Sem conexão com o serviço de acesso. Atualize a página.');}
 async function entrarNuvem(event){event.preventDefault();if(!erpCloudClient)return entrarLocal();const botao=document.getElementById('cloud-login-submit');botao.disabled=true;botao.textContent='Conectando...';mensagemLoginNuvem('');try{const {data,error}=await erpCloudClient.auth.signInWithPassword({email:document.getElementById('cloud-email').value.trim(),password:document.getElementById('cloud-password').value});if(error)throw error;await carregarBancoNuvem(data.user?.email||'');}catch(e){mensagemLoginNuvem(e.message||'Não foi possível entrar. Confira o e-mail e a senha.');}finally{botao.disabled=false;botao.textContent='Entrar';}}
 async function carregarBancoNuvem(email=''){
   exibirLoginNuvem('Carregando os dados da empresa...');
@@ -1262,7 +1317,7 @@ function lembrarEmailLogin(){try{const e=document.getElementById('cloud-email'),
 function preencherEmailLogin(){try{const e=document.getElementById('cloud-email'),v=localStorage.getItem('cg-email-lembrado');if(e&&v&&!e.value){e.value=v;const pw=document.getElementById('cloud-password');if(pw)setTimeout(()=>pw.focus(),50);}}catch(x){}}
 document.addEventListener('submit',ev=>{if(ev.target&&ev.target.id==='cloud-login-form')lembrarEmailLogin();},true);
 document.addEventListener('DOMContentLoaded',preencherEmailLogin);
-async function iniciarSistema(){const cfg=window.ERP_CLOUD_CONFIG||{};if(!cfg.url||!cfg.anonKey){let liberado='';try{liberado=sessionStorage.getItem('cg-acesso-local')||'';}catch(e){}if(liberado){abrirSistemaLocal(liberado==='1'?ACESSO_LOCAL.email:liberado);return;}exibirLoginNuvem('');return;}if(!window.supabase?.createClient){exibirLoginNuvem('Não foi possível carregar o serviço de acesso. Verifique sua conexão com a internet e atualize a página.');return;}erpCloudClient=window.supabase.createClient(cfg.url,cfg.anonKey);exibirLoginNuvem();const {data,error}=await erpCloudClient.auth.getSession();if(ERRO_LINK){exibirLoginNuvem('O link é inválido ou expirou. Peça um novo em "Esqueci minha senha".');return;}if(error){exibirLoginNuvem(error.message);return;}if(VOLTOU_DO_LINK){if(data.session)abrirNovaSenhaDoLink();else exibirLoginNuvem('Não foi possível validar o link. Peça um novo em "Esqueci minha senha".');return;}if(data.session)await carregarBancoNuvem(data.session.user?.email||'');}
+async function iniciarSistema(){const cfg=window.ERP_CLOUD_CONFIG||{};try{sessionStorage.removeItem('cg-acesso-local');}catch(e){}if(!cfg.url||!cfg.anonKey){exibirLoginNuvem('A conexão com a nuvem não está configurada.');return;}if(!window.supabase?.createClient){exibirLoginNuvem('Não foi possível carregar o serviço de acesso. Verifique sua conexão com a internet e atualize a página.');return;}erpCloudClient=window.supabase.createClient(cfg.url,cfg.anonKey);exibirLoginNuvem();const {data,error}=await erpCloudClient.auth.getSession();if(ERRO_LINK){exibirLoginNuvem('O link é inválido ou expirou. Peça um novo em "Esqueci minha senha".');return;}if(error){exibirLoginNuvem(error.message);return;}if(VOLTOU_DO_LINK){if(data.session)abrirNovaSenhaDoLink();else exibirLoginNuvem('Não foi possível validar o link. Peça um novo em "Esqueci minha senha".');return;}if(data.session)await carregarBancoNuvem(data.session.user?.email||'');}
 function exportarSQL(){
   const json=dbSerial(),tag='erp'+Date.now().toString(36);
   const sql=`-- Circuito Geradores · dados atuais do sistema em SQL (PostgreSQL / Supabase)
@@ -1288,7 +1343,7 @@ on conflict (id) do update set payload = excluded.payload, updated_at = now();
   const a=document.createElement('a'),url=URL.createObjectURL(new Blob([sql],{type:'application/sql'}));a.href=url;a.download=`circuito-geradores-dados-${hojeISO()}.sql`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
 }
 async function exportarBackup(){showToast('Preparando backup com os arquivos...');const copia=JSON.parse(dbSerial());for(const d of (copia.documentos_clientes||[])){if(d.idb){try{const b=await arqGet(d.id);if(b)d.dataUrl=await arqLerDataUrl(b);}catch(e){}}}const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(copia)],{type:'application/json'}));a.href=url;a.download=`circuito-geradores-backup-${hojeISO()}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
-function importarBackup(event){const file=event.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{try{const parsed=JSON.parse(reader.result);if(!parsed||typeof parsed!=='object'||!Array.isArray(parsed.clientes))throw new Error('Arquivo não corresponde a um backup do sistema.');if(!confirm('Importar este backup substituirá os dados atuais da empresa. Deseja continuar?'))return;if(!acessoAtual.admin)throw new Error('Somente administradores podem importar.');if(erpCloudClient){if(!erpCloudReady)throw new Error('Sem conexão com a nuvem. Nada foi importado.');db=normalizarBancoCarregado(parsed);(db.documentos_clientes||[]).forEach(d=>{if(String(d.dataUrl||'').startsWith('data:'))delete d.idb;});migrarSequenciaOrcamentos();persist();renderAllModules();clearTimeout(erpCloudTimer);sincronizarBancoNuvem().then(()=>alert(erpCloudDirty?'Os dados NÃO foram confirmados na nuvem. Mantenha esta aba aberta e guarde o arquivo de backup.':'Backup importado e salvo na nuvem.'));return;}db=normalizarBancoCarregado(parsed);(db.documentos_clientes||[]).forEach(d=>{if(String(d.dataUrl||'').startsWith('data:'))delete d.idb;});migrarSequenciaOrcamentos();arqCarregar().then(()=>{persist();renderAllModules();showToast('Backup importado e salvo.');});}catch(e){alert(e.message||'Não foi possível importar o backup.');}finally{event.target.value='';}};reader.readAsText(file);}
+function importarBackup(event){const file=event.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{try{const parsed=JSON.parse(reader.result);if(!parsed||typeof parsed!=='object'||!Array.isArray(parsed.clientes))throw new Error('Arquivo não corresponde a um backup do sistema.');if(!confirm('Importar este backup substituirá os dados atuais da empresa. Deseja continuar?'))return;if(!acessoAtual.admin)throw new Error('Somente administradores podem importar.');if(erpCloudClient){if(!erpCloudReady)throw new Error('Sem conexão com a nuvem. Nada foi importado.');db=normalizarBancoCarregado(parsed);(db.documentos_clientes||[]).forEach(d=>{if(String(d.dataUrl||'').startsWith('data:'))delete d.idb;});migrarSequenciaOrcamentos();persist();renderAllModules();clearTimeout(erpCloudTimer);sincronizarBancoNuvem().then(()=>alert(erpCloudDirty?'Os dados NÃO foram confirmados na nuvem. Mantenha esta aba aberta e guarde o arquivo de backup.':'Backup importado e salvo na nuvem.'));return;}db=normalizarBancoCarregado(parsed);migrarSequenciaOrcamentos();arqCarregar().then(()=>{persist();renderAllModules();showToast('Backup importado e salvo.');});}catch(e){alert(e.message||'Não foi possível importar o backup.');}finally{event.target.value='';}};reader.readAsText(file);}
 
 const brl = v => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(numeroMonetario(v));
 function numeroMonetario(v){if(typeof v==='number')return Number.isFinite(v)?v:0;let s=String(v??'').trim().replace(/[^\d,.-]/g,'');if(!s)return 0;if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');else if((s.match(/\./g)||[]).length>1)s=s.replace(/\./g,'');else if(/\.\d{3}$/.test(s))s=s.replace('.','');const n=Number(s);return Number.isFinite(n)?n:0;}
@@ -1368,7 +1423,7 @@ function renderAcessos(){
   if(acessosAba==='perfis'){
     host.innerHTML=`<div class="mb-2 text-right"><button onclick="abrirModalPerfil('')" class="rounded bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600">+ Novo perfil</button></div><div class="overflow-x-auto"><table class="w-full text-left text-xs"><thead class="bg-slate-50 text-[10px] uppercase text-slate-600"><tr><th class="p-2">Perfil</th><th class="p-2">Acessos</th><th class="p-2">Usuários</th><th class="p-2 text-right">Ações</th></tr></thead><tbody class="divide-y divide-slate-100">${(db.perfis_acesso||[]).map(p=>{const n=(db.usuarios_acesso||[]).filter(u=>u.perfilId===p.id).length;const resumo=p.admin?'Tudo, inclusive Acessos e Perfis':modulosAcesso().filter(([m])=>(p.permissoes||{})[m]&&p.permissoes[m]!=='nenhum').map(([m,r])=>`${r} <span class="${p.permissoes[m]==='editar'?'text-emerald-700':'text-slate-500'}">(${p.permissoes[m]==='editar'?'edita':'vê'})</span>`).join(' · ')||'Nenhum módulo';return `<tr><td class="p-2"><b>${esc(p.nome)}</b><div class="text-[10px] text-slate-500">${esc(p.descricao||'')}</div></td><td class="p-2 text-[11px]">${resumo}</td><td class="p-2">${n}</td><td class="p-2 text-right"><button onclick="abrirModalPerfil('${esc(p.id)}')" class="rounded bg-orange-500 px-2 py-1 text-[10px] font-bold text-white">${p.admin?'Ver':'Editar'}</button> <button onclick="duplicarPerfil('${esc(p.id)}')" class="rounded border bg-white px-2 py-1 text-[10px] font-bold text-slate-700">Duplicar</button> ${p.admin?'':`<button onclick="excluirPerfil('${esc(p.id)}')" class="rounded border border-rose-200 bg-white px-2 py-1 text-[10px] font-bold text-rose-600">Excluir</button>`}</td></tr>`;}).join('')}</tbody></table></div>`;
   }else{
-    host.innerHTML=`<div class="mb-2 flex flex-wrap items-center justify-between gap-2"><p class="max-w-2xl text-[11px] text-slate-500">O e-mail do administrador principal (${esc(ACESSO_LOCAL.email)}) sempre tem acesso total. Se a empresa usa login na nuvem, a senha continua sendo a do Supabase; aqui você só liga o e-mail ao perfil. A senha abaixo vale para entrar neste sistema sem nuvem.</p><button onclick="abrirModalUsuario('')" class="rounded bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600">+ Novo usuário</button></div><div class="overflow-x-auto"><table class="w-full text-left text-xs"><thead class="bg-slate-50 text-[10px] uppercase text-slate-600"><tr><th class="p-2">Nome</th><th class="p-2">E-mail</th><th class="p-2">Perfil</th><th class="p-2">Situação</th><th class="p-2 text-right">Ações</th></tr></thead><tbody class="divide-y divide-slate-100">${(db.usuarios_acesso||[]).map(u=>`<tr><td class="p-2 font-bold">${esc(u.nome)}</td><td class="p-2">${esc(u.email)}${u.senhaHash?'':' <span class="text-[10px] text-slate-400">(sem senha local)</span>'}</td><td class="p-2">${esc(byId(db.perfis_acesso,u.perfilId)?.nome||'—')}</td><td class="p-2"><span class="rounded px-2 py-0.5 text-[10px] font-bold ${u.ativo!==false?'bg-emerald-100 text-emerald-800':'bg-slate-200 text-slate-600'}">${u.ativo!==false?'Ativo':'Bloqueado'}</span></td><td class="p-2 text-right"><button onclick="abrirModalUsuario('${esc(u.id)}')" class="rounded bg-orange-500 px-2 py-1 text-[10px] font-bold text-white">Editar</button> ${acessoAtual.admin&&!erpCloudClient?`<button onclick="abrirTrocaSenha('${esc(u.id)}')" class="rounded border border-orange-400 bg-white px-2 py-1 text-[10px] font-bold text-orange-700">Trocar senha</button> `:''}<button onclick="excluirUsuarioAcesso('${esc(u.id)}')" class="rounded border border-rose-200 bg-white px-2 py-1 text-[10px] font-bold text-rose-600">Excluir</button></td></tr>`).join('')||'<tr><td colspan="5" class="p-3 text-center text-slate-400">Nenhum usuário cadastrado. Enquanto não houver usuários, todo login da nuvem tem acesso total.</td></tr>'}</tbody></table></div>`;
+    host.innerHTML=`<div class="mb-2 flex flex-wrap items-center justify-between gap-2"><p class="max-w-2xl text-[11px] text-slate-500">O e-mail do administrador principal (${esc(ACESSO_LOCAL.email)}) sempre tem acesso total. Se a empresa usa login na nuvem, a senha é a do Firebase; aqui você só liga o e-mail ao perfil. A senha abaixo vale para entrar neste sistema sem nuvem.</p><button onclick="abrirModalUsuario('')" class="rounded bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600">+ Novo usuário</button></div><div class="overflow-x-auto"><table class="w-full text-left text-xs"><thead class="bg-slate-50 text-[10px] uppercase text-slate-600"><tr><th class="p-2">Nome</th><th class="p-2">E-mail</th><th class="p-2">Perfil</th><th class="p-2">Situação</th><th class="p-2 text-right">Ações</th></tr></thead><tbody class="divide-y divide-slate-100">${(db.usuarios_acesso||[]).map(u=>`<tr><td class="p-2 font-bold">${esc(u.nome)}</td><td class="p-2">${esc(u.email)}${u.senhaHash?'':' <span class="text-[10px] text-slate-400">(sem senha local)</span>'}</td><td class="p-2">${esc(byId(db.perfis_acesso,u.perfilId)?.nome||'—')}</td><td class="p-2"><span class="rounded px-2 py-0.5 text-[10px] font-bold ${u.ativo!==false?'bg-emerald-100 text-emerald-800':'bg-slate-200 text-slate-600'}">${u.ativo!==false?'Ativo':'Bloqueado'}</span></td><td class="p-2 text-right"><button onclick="abrirModalUsuario('${esc(u.id)}')" class="rounded bg-orange-500 px-2 py-1 text-[10px] font-bold text-white">Editar</button> ${acessoAtual.admin&&!erpCloudClient?`<button onclick="abrirTrocaSenha('${esc(u.id)}')" class="rounded border border-orange-400 bg-white px-2 py-1 text-[10px] font-bold text-orange-700">Trocar senha</button> `:''}<button onclick="excluirUsuarioAcesso('${esc(u.id)}')" class="rounded border border-rose-200 bg-white px-2 py-1 text-[10px] font-bold text-rose-600">Excluir</button></td></tr>`).join('')||'<tr><td colspan="5" class="p-3 text-center text-slate-400">Nenhum usuário cadastrado. Enquanto não houver usuários, todo login da nuvem tem acesso total.</td></tr>'}</tbody></table></div>`;
   }
 }
 function fecharModalAcessos(){document.getElementById('modal-acessos').classList.add('hidden');}
@@ -1403,7 +1458,7 @@ function salvarUsuarioAcesso(id){
   let u=id?byId(db.usuarios_acesso,id):null;if(!u){u={id:proximoId(db.usuarios_acesso,'USR-',3)};db.usuarios_acesso.push(u);}
   Object.assign(u,{nome,email,perfilId,ativo});
   if(senha){u.salt='u'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);u.rodadas=5000;u.senhaHash=hashGenerico(email,senha,u.salt,u.rodadas);}
-  persist();fecharModalAcessos();renderAcessos();showToast(`Usuário ${nome} salvo.`);if(erpCloudClient)setTimeout(()=>alert(`Para ${nome} entrar de outro computador, crie o mesmo e-mail (${email}) e uma senha em Supabase › Authentication › Users. O perfil de acesso definido aqui vale para esse e-mail.`),300);
+  persist();fecharModalAcessos();renderAcessos();showToast(`Usuário ${nome} salvo.`);if(erpCloudClient)setTimeout(()=>alert(`Para ${nome} entrar de outro computador, crie o usuário ${email} em Firebase › Authentication e autorize esse e-mail na coleção "autorizados" do Firestore.`),300);
 }
 function excluirUsuarioAcesso(id){const u=byId(db.usuarios_acesso,id);if(!u||!acessoAtual.admin)return;if(!confirm(`Excluir o usuário ${u.nome}?`))return;db.usuarios_acesso=db.usuarios_acesso.filter(x=>x.id!==id);persist();renderAcessos();}
 function nav(moduleId) {
