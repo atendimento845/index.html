@@ -8,8 +8,8 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="./cloud-config.js"></script>
+
+
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -1154,7 +1154,7 @@ function sha256Hex(msg){
   }
   return [h0,h1,h2,h3,h4,h5,h6,h7].map(x=>x.toString(16).padStart(8,'0')).join('');
 }
-const ACESSO_LOCAL={email:'atendimento@circuitogeradores.com.br',salt:'cg-erp-2026-acesso',rodadas:20000,hash:'14dea64079d63ae7be369599a7fe1ad32c04beb935e8132abb480fe7c0f003db'};
+const ACESSO_LOCAL={email:'atendimento@circuitogeradores.com.br'};
 
 /* ===== Esqueci minha senha / e-mail de recuperação ===== */
 /* ENVIO DO CODIGO: preencha com os dados do EmailJS para valer em qualquer navegador */
@@ -1163,7 +1163,7 @@ const RECUP_DESTINO_PADRAO='atendimento@circuitogeradores.com.br';
 const RECUP_KEY='cg-recuperacao', RECUP_OV='cg-admin-senha', RECUP_SISTEMA='Circuito Geradores';
 function recupCfg(){let c={};try{c=JSON.parse(localStorage.getItem(RECUP_KEY)||'{}')||{};}catch(e){}for(const k in EMAILJS_PADRAO)if(EMAILJS_PADRAO[k])c[k]=EMAILJS_PADRAO[k];c.emailDestino=RECUP_DESTINO_PADRAO;return c;}
 function recupSalvarCfg(c){try{localStorage.setItem(RECUP_KEY,JSON.stringify(c));}catch(e){}}
-function adminSenhaOk(email,senha){let ov=null;try{ov=JSON.parse(localStorage.getItem(RECUP_OV)||'null');}catch(e){}if(ov&&ov.hash)return hashGenerico(email,senha,ov.salt,ov.rodadas)===ov.hash;return hashAcesso(email,senha)===ACESSO_LOCAL.hash;}
+function adminSenhaOk(email,senha){let ov=null;try{ov=JSON.parse(localStorage.getItem(RECUP_OV)||'null');}catch(e){}return !!(ov&&ov.hash&&hashGenerico(email,senha,ov.salt,ov.rodadas)===ov.hash);}
 let recupEstado=null,recupTentativas=0,recupUltimoEnvio=0;
 function recupMsg(t,ok){const el=document.getElementById('recup-msg');if(!el)return;el.textContent=t||'';el.className='text-sm rounded-lg p-3 mt-4 '+(ok?'bg-emerald-50 text-emerald-800':'bg-rose-50 text-rose-700')+(t?'':' hidden');}
 function recupAbrir(){document.getElementById('cloud-login-form').classList.add('hidden');document.getElementById('cloud-recup').classList.remove('hidden');document.getElementById('recup-p1').classList.remove('hidden');document.getElementById('recup-p2').classList.add('hidden');recupMsg('');const e=document.getElementById('cloud-email').value.trim();if(e)document.getElementById('recup-email').value=e;}
@@ -1232,14 +1232,14 @@ const n=new Uint32Array(1);crypto.getRandomValues(n);const codigo=String(100000+
 if(Date.now()>trocaPendente.expira){fecharTrocaSenha();return alert('O código expirou. Comece a troca novamente.');}
 if(el('ms-codigo').value.trim()!==trocaPendente.codigo){if(++trocaPendente.tentativas>=5){fecharTrocaSenha();return alert('Muitas tentativas. Comece a troca novamente.');}return erro('Código incorreto.');}
 const salt='s'+Date.now().toString(36)+Math.random().toString(36).slice(2,10),hash=hashGenerico(email,trocaPendente.nova,salt,5000);try{if(principal)localStorage.setItem(RECUP_OV,JSON.stringify({salt,rodadas:5000,hash}));else{const u=usuario();if(!u)return erro('Usuário não encontrado.');u.salt=salt;u.rodadas=5000;u.senhaHash=hash;persist();renderAcessos();}}catch(e){return erro('Não foi possível salvar a senha neste navegador.');}trocaPendente=null;fecharTrocaSenha();showToast('Senha alterada com sucesso.');}
-function hashAcesso(email,senha){let h=sha256Hex(ACESSO_LOCAL.salt+'|'+String(email).trim().toLowerCase()+'|'+senha);for(let i=0;i<ACESSO_LOCAL.rodadas;i++)h=sha256Hex(h+ACESSO_LOCAL.salt);return h;}
-
 let acessoFalhas=0,acessoBloqueadoAte=0;
 function abrirSistemaLocal(email){exibirSistemaNuvem(email||ACESSO_LOCAL.email);if(!acessoAtual.ok)return;renderAllModules();nav('dashboard');}
+function primeiroAcesso(email,senha){let tem=false;try{tem=!!localStorage.getItem(RECUP_OV);}catch(e){}if(tem||email.toLowerCase()!==ACESSO_LOCAL.email)return false;if(senha.length<8){mensagemLoginNuvem('Primeiro acesso neste navegador: digite uma senha nova com pelo menos 8 caracteres.');return true;}const repetida=prompt('Primeiro acesso neste navegador. Digite a nova senha outra vez para confirmar:');if(repetida!==senha){mensagemLoginNuvem('As senhas não conferem. Nada foi salvo.');return true;}const salt='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);try{localStorage.setItem(RECUP_OV,JSON.stringify({salt,rodadas:5000,hash:hashGenerico(email,senha,salt,5000)}));}catch(e){mensagemLoginNuvem('Não foi possível salvar a senha neste navegador.');return true;}return false;}
 function entrarLocal(){
   const agora=Date.now();
   if(agora<acessoBloqueadoAte)return mensagemLoginNuvem(`Muitas tentativas. Aguarde ${Math.ceil((acessoBloqueadoAte-agora)/1000)} segundos.`);
   const email=document.getElementById('cloud-email').value.trim(),senha=document.getElementById('cloud-password').value;
+  if(primeiroAcesso(email,senha))return;
   if(email.toLowerCase()===ACESSO_LOCAL.email&&adminSenhaOk(email,senha)){acessoFalhas=0;try{sessionStorage.setItem('cg-acesso-local','1');}catch(e){}abrirSistemaLocal();return;}
   const usr=(db.usuarios_acesso||[]).find(u=>String(u.email||'').toLowerCase()===email.toLowerCase()&&u.ativo!==false&&u.senhaHash);
   if(usr&&hashGenerico(email,senha,usr.salt,usr.rodadas)===usr.senhaHash){acessoFalhas=0;try{sessionStorage.setItem('cg-acesso-local',email.toLowerCase());}catch(e){}abrirSistemaLocal(email.toLowerCase());return;}
@@ -1288,7 +1288,7 @@ on conflict (id) do update set payload = excluded.payload, updated_at = now();
   const a=document.createElement('a'),url=URL.createObjectURL(new Blob([sql],{type:'application/sql'}));a.href=url;a.download=`circuito-geradores-dados-${hojeISO()}.sql`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
 }
 async function exportarBackup(){showToast('Preparando backup com os arquivos...');const copia=JSON.parse(dbSerial());for(const d of (copia.documentos_clientes||[])){if(d.idb){try{const b=await arqGet(d.id);if(b)d.dataUrl=await arqLerDataUrl(b);}catch(e){}}}const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(copia)],{type:'application/json'}));a.href=url;a.download=`circuito-geradores-backup-${hojeISO()}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
-function importarBackup(event){const file=event.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{try{const parsed=JSON.parse(reader.result);if(!parsed||typeof parsed!=='object'||!Array.isArray(parsed.clientes))throw new Error('Arquivo não corresponde a um backup do sistema.');if(!confirm('Importar este backup substituirá os dados atuais da empresa. Deseja continuar?'))return;db=normalizarBancoCarregado(parsed);migrarSequenciaOrcamentos();arqCarregar().then(()=>{persist();renderAllModules();showToast('Backup importado e salvo.');});}catch(e){alert(e.message||'Não foi possível importar o backup.');}finally{event.target.value='';}};reader.readAsText(file);}
+function importarBackup(event){const file=event.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{try{const parsed=JSON.parse(reader.result);if(!parsed||typeof parsed!=='object'||!Array.isArray(parsed.clientes))throw new Error('Arquivo não corresponde a um backup do sistema.');if(!confirm('Importar este backup substituirá os dados atuais da empresa. Deseja continuar?'))return;if(!acessoAtual.admin)throw new Error('Somente administradores podem importar.');if(erpCloudClient){if(!erpCloudReady)throw new Error('Sem conexão com a nuvem. Nada foi importado.');db=normalizarBancoCarregado(parsed);(db.documentos_clientes||[]).forEach(d=>{if(String(d.dataUrl||'').startsWith('data:'))delete d.idb;});migrarSequenciaOrcamentos();persist();renderAllModules();clearTimeout(erpCloudTimer);sincronizarBancoNuvem().then(()=>alert(erpCloudDirty?'Os dados NÃO foram confirmados na nuvem. Mantenha esta aba aberta e guarde o arquivo de backup.':'Backup importado e salvo na nuvem.'));return;}db=normalizarBancoCarregado(parsed);(db.documentos_clientes||[]).forEach(d=>{if(String(d.dataUrl||'').startsWith('data:'))delete d.idb;});migrarSequenciaOrcamentos();arqCarregar().then(()=>{persist();renderAllModules();showToast('Backup importado e salvo.');});}catch(e){alert(e.message||'Não foi possível importar o backup.');}finally{event.target.value='';}};reader.readAsText(file);}
 
 const brl = v => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(numeroMonetario(v));
 function numeroMonetario(v){if(typeof v==='number')return Number.isFinite(v)?v:0;let s=String(v??'').trim().replace(/[^\d,.-]/g,'');if(!s)return 0;if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');else if((s.match(/\./g)||[]).length>1)s=s.replace(/\./g,'');else if(/\.\d{3}$/.test(s))s=s.replace('.','');const n=Number(s);return Number.isFinite(n)?n:0;}
@@ -3024,7 +3024,7 @@ function cfgRender(){
   }
   if(cfgAbaAtual==='ponto')jornadaRender();
   if(cfgAbaAtual==='sistema'){
-    document.getElementById('cfg-sistema').innerHTML=`<div class="grid grid-cols-1 gap-3 md:grid-cols-3"><div class="rounded-lg border border-slate-200 p-3"><div class="text-xs font-bold">Backup dos dados</div><p class="mb-2 text-[11px] text-slate-500">Baixe uma cópia de tudo.</p><button onclick="exportarBackup()" class="rounded bg-slate-800 px-3 py-1.5 text-xs font-bold text-white">Exportar backup</button> <button onclick="exportarSQL()" class="rounded border border-slate-800 bg-white px-3 py-1.5 text-xs font-bold text-slate-800" title="Arquivo .sql com a tabela, as permissões e todos os dados atuais, pronto para rodar no Supabase">Exportar em SQL</button> <label class="cursor-pointer rounded border bg-white px-3 py-1.5 text-xs font-bold">Importar backup<input type="file" accept="application/json" class="hidden" onchange="importarBackup(event)"></label></div><div class="rounded-lg border border-slate-200 p-3"><div class="text-xs font-bold">Perfis e usuários</div><p class="mb-2 text-[11px] text-slate-500">Adm, financeiro, vendedor, gestor, e quais setores cada um vê ou edita.</p><button onclick="nav('acessos')" class="rounded bg-orange-500 px-3 py-1.5 text-xs font-bold text-white">Abrir Acessos e Perfis</button></div><div class="rounded-lg border border-slate-200 p-3"><div class="text-xs font-bold">Uso do armazenamento</div><p class="text-[11px] text-slate-500">${(dbSerial().length/1024/1024).toFixed(2)} MB de ~4,2 MB disponíveis neste navegador. Exporte backups com frequência.</p></div></div>`;
+    document.getElementById('cfg-sistema').innerHTML=`<div class="grid grid-cols-1 gap-3 md:grid-cols-3"><div class="rounded-lg border border-slate-200 p-3"><div class="text-xs font-bold">Backup dos dados</div><p class="mb-2 text-[11px] text-slate-500">Baixe uma cópia de tudo ou restaure uma cópia anterior.</p><button onclick="exportarBackup()" class="rounded bg-slate-800 px-3 py-1.5 text-xs font-bold text-white">Exportar backup</button> <label class="inline-block cursor-pointer rounded border bg-white px-3 py-1.5 text-xs font-bold">Importar backup<input type="file" accept=".json" class="hidden" onchange="importarBackup(event)"></label> <button onclick="exportarSQL()" class="rounded border border-slate-800 bg-white px-3 py-1.5 text-xs font-bold text-slate-800" title="Arquivo .sql com a tabela, as permissões e todos os dados atuais, pronto para rodar no Supabase">Exportar em SQL</button> <label class="cursor-pointer rounded border bg-white px-3 py-1.5 text-xs font-bold">Importar backup<input type="file" accept="application/json" class="hidden" onchange="importarBackup(event)"></label></div><div class="rounded-lg border border-slate-200 p-3"><div class="text-xs font-bold">Perfis e usuários</div><p class="mb-2 text-[11px] text-slate-500">Adm, financeiro, vendedor, gestor, e quais setores cada um vê ou edita.</p><button onclick="nav('acessos')" class="rounded bg-orange-500 px-3 py-1.5 text-xs font-bold text-white">Abrir Acessos e Perfis</button></div><div class="rounded-lg border border-slate-200 p-3"><div class="text-xs font-bold">Uso do armazenamento</div><p class="text-[11px] text-slate-500">${(dbSerial().length/1024/1024).toFixed(2)} MB de ~4,2 MB disponíveis neste navegador. Exporte backups com frequência.</p></div></div>`;
   }
   if(cfgAbaAtual==='sistema')recupCfgRender();
 }
